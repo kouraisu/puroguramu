@@ -1,0 +1,6 @@
+{
+  "name": "情報Ⅰ プログラムトレース学習",
+  "description": "共通テスト「情報Ⅰ」のプログラム表記に対応した、ブロック組み立て＆ステップ実行学習ツール",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
