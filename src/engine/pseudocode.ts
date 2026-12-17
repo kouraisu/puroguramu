@@ -2,7 +2,8 @@ import type { Block, CodeLine } from './types';
 
 /**
  * Converts blocks into official Common Test ("情報Ⅰ") pseudocode lines
- * using `=` for assignment, `==` for comparison, and colon + indentation.
+ * using `=` for assignment, `==` for comparison, `//` for integer division,
+ * `そうでなくもし`, `の間繰り返す`, and colon + indentation.
  */
 export function generatePseudocode(blocks: Block[], indent = 0): CodeLine[] {
   const lines: CodeLine[] = [];
@@ -13,7 +14,7 @@ export function generatePseudocode(blocks: Block[], indent = 0): CodeLine[] {
         lines.push({
           lineNumber: lines.length + 1,
           blockId: block.id,
-          branch: 'main',
+          branchKey: 'main',
           indent: depth,
           text: `${block.variable.trim() || 'x'} = ${block.expression}`,
         });
@@ -21,7 +22,7 @@ export function generatePseudocode(blocks: Block[], indent = 0): CodeLine[] {
         lines.push({
           lineNumber: lines.length + 1,
           blockId: block.id,
-          branch: 'main',
+          branchKey: 'main',
           indent: depth,
           text: `表示する(${block.expression})`,
         });
@@ -35,7 +36,7 @@ export function generatePseudocode(blocks: Block[], indent = 0): CodeLine[] {
         lines.push({
           lineNumber: lines.length + 1,
           blockId: block.id,
-          branch: 'main',
+          branchKey: 'main',
           indent: depth,
           text: `${varName} を ${block.start} から ${block.end} まで ${stepAbs} ${directionText}`,
         });
@@ -43,7 +44,26 @@ export function generatePseudocode(blocks: Block[], indent = 0): CodeLine[] {
           lines.push({
             lineNumber: lines.length + 1,
             blockId: block.id,
-            branch: 'main',
+            branchKey: 'main',
+            indent: depth + 1,
+            text: '(処理なし)',
+          });
+        } else {
+          pushLines(block.children, depth + 1);
+        }
+      } else if (block.type === 'while') {
+        lines.push({
+          lineNumber: lines.length + 1,
+          blockId: block.id,
+          branchKey: 'main',
+          indent: depth,
+          text: `${block.condition} の間繰り返す:`,
+        });
+        if (block.children.length === 0) {
+          lines.push({
+            lineNumber: lines.length + 1,
+            blockId: block.id,
+            branchKey: 'main',
             indent: depth + 1,
             text: '(処理なし)',
           });
@@ -54,7 +74,7 @@ export function generatePseudocode(blocks: Block[], indent = 0): CodeLine[] {
         lines.push({
           lineNumber: lines.length + 1,
           blockId: block.id,
-          branch: 'main',
+          branchKey: 'main',
           indent: depth,
           text: `もし ${block.condition} ならば:`,
         });
@@ -62,18 +82,40 @@ export function generatePseudocode(blocks: Block[], indent = 0): CodeLine[] {
           lines.push({
             lineNumber: lines.length + 1,
             blockId: block.id,
-            branch: 'main',
+            branchKey: 'main',
             indent: depth + 1,
             text: '(処理なし)',
           });
         } else {
           pushLines(block.children, depth + 1);
         }
+
+        for (const branch of block.elseIfBranches ?? []) {
+          lines.push({
+            lineNumber: lines.length + 1,
+            blockId: block.id,
+            branchKey: `elseIf-${branch.id}`,
+            indent: depth,
+            text: `そうでなくもし ${branch.condition} ならば:`,
+          });
+          if (branch.children.length === 0) {
+            lines.push({
+              lineNumber: lines.length + 1,
+              blockId: block.id,
+              branchKey: `elseIf-${branch.id}`,
+              indent: depth + 1,
+              text: '(処理なし)',
+            });
+          } else {
+            pushLines(branch.children, depth + 1);
+          }
+        }
+
         if (block.elseChildren.length > 0) {
           lines.push({
             lineNumber: lines.length + 1,
             blockId: block.id,
-            branch: 'else',
+            branchKey: 'else',
             indent: depth,
             text: 'そうでなければ:',
           });
@@ -85,7 +127,7 @@ export function generatePseudocode(blocks: Block[], indent = 0): CodeLine[] {
           lines.push({
             lineNumber: lines.length + 1,
             blockId: block.id,
-            branch: 'main',
+            branchKey: 'main',
             indent: depth,
             text: `${name} = [${block.values}]`,
           });
@@ -93,7 +135,7 @@ export function generatePseudocode(blocks: Block[], indent = 0): CodeLine[] {
           lines.push({
             lineNumber: lines.length + 1,
             blockId: block.id,
-            branch: 'main',
+            branchKey: 'main',
             indent: depth,
             text: `${name}[${block.index}] = ${block.expression}`,
           });
@@ -101,7 +143,7 @@ export function generatePseudocode(blocks: Block[], indent = 0): CodeLine[] {
           lines.push({
             lineNumber: lines.length + 1,
             blockId: block.id,
-            branch: 'main',
+            branchKey: 'main',
             indent: depth,
             text: `${block.resultVariable.trim() || '取り出した値'} = ${name}[${block.index}]`,
           });
@@ -109,7 +151,7 @@ export function generatePseudocode(blocks: Block[], indent = 0): CodeLine[] {
           lines.push({
             lineNumber: lines.length + 1,
             blockId: block.id,
-            branch: 'main',
+            branchKey: 'main',
             indent: depth,
             text: `表示する(${name}[${block.index}])`,
           });

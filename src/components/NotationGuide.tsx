@@ -76,17 +76,23 @@ export const NotationGuide: React.FC<NotationGuideProps> = ({ onBackToWorkspace 
 
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <h2 className="text-lg font-bold text-slate-900">
-          02. 条件式・論理演算・演算子の書き方
+          02. 演算子（// と %）・制御構文（while / そうでなくもし）
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
           <div className="space-y-2">
-            <h3 className="font-semibold text-slate-800">よく使う比較・算術演算子</h3>
+            <h3 className="font-semibold text-slate-800">よく使う算術・比較・論理演算子</h3>
             <ul className="space-y-1.5 text-slate-600">
+              <li>
+                <code className="font-mono text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded">
+                  a // b
+                </code>{' '}
+                … 整数の商（小数点以下を切り捨て。例: <code className="font-mono">7 // 2</code> → <code className="font-mono">3</code>）
+              </li>
               <li>
                 <code className="font-mono text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded">
                   a % b
                 </code>{' '}
-                … a を b で割った余り（偶数判定は <code className="font-mono">i % 2 == 0</code>）
+                … 余り（偶数判定は <code className="font-mono">i % 2 == 0</code>）
               </li>
               <li>
                 <code className="font-mono text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded">
@@ -116,25 +122,29 @@ export const NotationGuide: React.FC<NotationGuideProps> = ({ onBackToWorkspace 
           </div>
 
           <div className="space-y-2">
-            <h3 className="font-semibold text-slate-800">配列とブロックのルール</h3>
+            <h3 className="font-semibold text-slate-800">分岐・繰り返し・配列のルール</h3>
             <ul className="space-y-1.5 text-slate-600">
+              <li>
+                <code className="font-mono text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded">
+                  そうでなくもし 条件 ならば:
+                </code>{' '}
+                … 前の条件が偽のときだけ続けて判定（else if）
+              </li>
+              <li>
+                <code className="font-mono text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded">
+                  条件 の間繰り返す:
+                </code>{' '}
+                … 条件が真の間繰り返す（while）
+              </li>
               <li>
                 <code className="font-mono text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded">
                   配列A[0]
                 </code>{' '}
-                … 先頭要素（この教材では0始まり）
-              </li>
-              <li>
+                /{' '}
                 <code className="font-mono text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded">
                   要素数(配列A)
                 </code>{' '}
-                … 配列に入っているデータの個数
-              </li>
-              <li>
-                <code className="font-mono text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded">
-                  : と字下げ
-                </code>{' '}
-                … 繰り返しや条件分岐の中身は右に4文字分下げて表す
+                … 0始まり要素と配列の長さ
               </li>
             </ul>
           </div>

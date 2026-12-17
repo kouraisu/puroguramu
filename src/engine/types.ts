@@ -1,6 +1,6 @@
 export type Value = number | string | boolean | Array<number | string | boolean>;
 
-export type BlockType = 'assign' | 'print' | 'for' | 'if' | 'array';
+export type BlockType = 'assign' | 'print' | 'for' | 'while' | 'if' | 'array';
 
 export type ArrayOperation = 'create' | 'set' | 'get' | 'display';
 
@@ -27,11 +27,25 @@ export interface ForBlock {
   children: Block[];
 }
 
+export interface WhileBlock {
+  id: number;
+  type: 'while';
+  condition: string;
+  children: Block[];
+}
+
+export interface ElseIfBranch {
+  id: number;
+  condition: string;
+  children: Block[];
+}
+
 export interface IfBlock {
   id: number;
   type: 'if';
   condition: string;
   children: Block[];
+  elseIfBranches: ElseIfBranch[];
   elseChildren: Block[];
 }
 
@@ -46,16 +60,25 @@ export interface ArrayBlock {
   resultVariable: string;
 }
 
-export type Block = AssignBlock | PrintBlock | ForBlock | IfBlock | ArrayBlock;
+export type Block =
+  | AssignBlock
+  | PrintBlock
+  | ForBlock
+  | WhileBlock
+  | IfBlock
+  | ArrayBlock;
 
-export type BranchKind = 'children' | 'elseChildren';
+export type BranchTarget =
+  | { kind: 'children' }
+  | { kind: 'elseChildren' }
+  | { kind: 'elseIf'; branchId: number };
 
 export interface HistoryEntry {
   stepNumber: number;
   blockId: number;
   process: string;
   change: string;
-  kind: 'assign' | 'print' | 'if' | 'for' | 'array' | 'error';
+  kind: 'assign' | 'print' | 'if' | 'for' | 'while' | 'array' | 'error';
 }
 
 export interface TraceRow {
@@ -78,7 +101,10 @@ export type ExecutionFrame =
       currentValue: number;
       endValue: number;
       stepValue: number;
-      waitingBody: boolean;
+    }
+  | {
+      kind: 'while';
+      block: WhileBlock;
     };
 
 export interface RuntimeState {
@@ -92,14 +118,14 @@ export interface RuntimeState {
   finished: boolean;
   error: string | null;
   currentBlockId: number | null;
-  currentBranch: 'main' | 'else' | null;
+  currentBranch: string | null;
   lastExplanation: string;
 }
 
 export interface CodeLine {
   lineNumber: number;
   blockId: number;
-  branch: 'main' | 'else';
+  branchKey: string;
   indent: number;
   text: string;
 }
@@ -120,4 +146,22 @@ export interface Problem {
   expectedOutput: string[];
   starterProgram?: () => Block[];
   sampleSolution: () => Block[];
+}
+
+export interface FillBlankSlot {
+  key: string; // e.g. "ア", "イ"
+  label: string;
+  choices: string[];
+  correctChoiceIndex: number;
+  explanation: string;
+}
+
+export interface FillBlankProblem {
+  id: number;
+  title: string;
+  levelTag: string;
+  statement: string;
+  codeTemplateLines: string[]; // lines containing 【ア】 etc.
+  blanks: FillBlankSlot[];
+  buildBlocksWithChoices: (selectedTexts: Record<string, string>) => Block[];
 }

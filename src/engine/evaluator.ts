@@ -4,19 +4,8 @@ export type EvalResult =
   | { ok: true; value: Value }
   | { ok: false; error: string };
 
-const IDENT_CHAR_RE = /[\w一-龯ぁ-んァ-ヶ々ー]/;
-
-function isStringLiteral(expr: string): boolean {
-  return (
-    (expr.startsWith('"') && expr.endsWith('"') && expr.length >= 2) ||
-    (expr.startsWith("'") && expr.endsWith("'") && expr.length >= 2) ||
-    (expr.startsWith('「') && expr.endsWith('」') && expr.length >= 2)
-  );
-}
-
-function unwrapStringLiteral(expr: string): string {
-  return expr.slice(1, -1);
-}
+const IDENT_START_RE = /[A-Za-z_一-龯ぁ-んァ-ヶ々ー]/;
+const IDENT_CONT_RE = /[\w一-龯ぁ-んァ-ヶ々ー]/;
 
 /**
  * Checks whether a condition expression mistakenly uses `=` (assignment)
@@ -33,7 +22,6 @@ export function validateConditionExpression(condition: string): ConditionValidat
     };
   }
 
-  // Strip string literals before scanning for standalone `=`
   let withoutStrings = '';
   let inQuote: string | null = null;
   for (let i = 0; i < trimmed.length; i++) {
@@ -64,13 +52,11 @@ export function validateConditionExpression(condition: string): ConditionValidat
     };
   }
 
-  // Detect standalone `=` (not `==`, `!=`, `<=`, `>=`, `===`, `!==`)
   for (let i = 0; i < withoutStrings.length; i++) {
     if (withoutStrings[i] === '=') {
       const prev = i > 0 ? withoutStrings[i - 1] : '';
       const next = i + 1 < withoutStrings.length ? withoutStrings[i + 1] : '';
       if (next === '=') {
-        // Skip `==` or `===`
         while (i + 1 < withoutStrings.length && withoutStrings[i + 1] === '=') {
           i++;
         }
@@ -95,57 +81,417 @@ export function validateConditionExpression(condition: string): ConditionValidat
   };
 }
 
-function protectStringsAndReplace(
-  input: string,
-  transformer: (codeSegment: string) => string
-): string {
-  let result = '';
-  let segment = '';
-  let inQuote: string | null = null;
+type Token =
+  | { kind: 'number'; value: number }
+  | { kind: 'string'; value: string }
+  | { kind: 'bool'; value: boolean }
+  | { kind: 'ident'; value: string }
+  | { kind: 'op'; value: string }
+  | { kind: 'punct'; value: '(' | ')' | '[' | ']' };
 
-  for (let i = 0; i < input.length; i++) {
+class ParseError extends Error {}
+
+function tokenize(input: string): Token[] {
+  const tokens: Token[] = [];
+  let i = 0;
+
+  while (i < input.length) {
     const ch = input[i];
-    if (inQuote) {
-      segment += ch;
-      if (
-        (inQuote === '「' && ch === '」') ||
-        (inQuote !== '「' && ch === inQuote && input[i - 1] !== '\\')
-      ) {
-        if (inQuote === '「') {
-          result += JSON.stringify(segment.slice(1, -1));
-        } else {
-          result += segment;
-        }
-        segment = '';
-        inQuote = null;
-      }
-    } else if (ch === '"' || ch === "'" || ch === '「') {
-      if (segment) {
-        result += transformer(segment);
-        segment = '';
-      }
-      inQuote = ch;
-      segment = ch;
-    } else {
-      segment += ch;
+
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
     }
+
+    // String literals: "...", '...', 「...」
+    if (ch === '"' || ch === "'" || ch === '「') {
+      const closing = ch === '「' ? '」' : ch;
+      let str = '';
+      i++;
+      let closed = false;
+      while (i < input.length) {
+        if (input[i] === '\\' && ch !== '「' && i + 1 < input.length) {
+          str += input[i + 1];
+          i += 2;
+          continue;
+        }
+        if (input[i] === closing) {
+          closed = true;
+          i++;
+          break;
+        }
+        str += input[i];
+        i++;
+      }
+      if (!closed) {
+        throw new ParseError('文字列の閉じ引用符が足りません。');
+      }
+      tokens.push({ kind: 'string', value: str });
+      continue;
+    }
+
+    // Numbers
+    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(input[i + 1] ?? ''))) {
+      let numStr = '';
+      let dotCount = 0;
+      while (i < input.length && (/[0-9]/.test(input[i]) || input[i] === '.')) {
+        if (input[i] === '.') {
+          dotCount++;
+          if (dotCount > 1) break;
+        }
+        numStr += input[i];
+        i++;
+      }
+      const parsed = Number(numStr);
+      if (!Number.isFinite(parsed)) {
+        throw new ParseError(`数値「${numStr}」を正しく読み取れません。`);
+      }
+      tokens.push({ kind: 'number', value: parsed });
+      continue;
+    }
+
+    // Multi-char operators
+    const two = input.slice(i, i + 2);
+    const three = input.slice(i, i + 3);
+    if (three === '===' || three === '!==') {
+      tokens.push({ kind: 'op', value: three.slice(0, 2) });
+      i += 3;
+      continue;
+    }
+    if (
+      two === '==' ||
+      two === '!=' ||
+      two === '<=' ||
+      two === '>=' ||
+      two === '&&' ||
+      two === '||' ||
+      two === '//'
+    ) {
+      tokens.push({ kind: 'op', value: two });
+      i += 2;
+      continue;
+    }
+
+    // Single-char operators & Japanese math symbols
+    if (ch === '=') {
+      throw new ParseError(
+        '「=」は代入の記号です。等しいか比較するときは「==」を使います（例: x == 5）。'
+      );
+    }
+    if (ch === '≠') {
+      tokens.push({ kind: 'op', value: '!=' });
+      i++;
+      continue;
+    }
+    if (ch === '≦') {
+      tokens.push({ kind: 'op', value: '<=' });
+      i++;
+      continue;
+    }
+    if (ch === '≧') {
+      tokens.push({ kind: 'op', value: '>=' });
+      i++;
+      continue;
+    }
+    if (ch === '÷') {
+      tokens.push({ kind: 'op', value: '/' });
+      i++;
+      continue;
+    }
+    if ('+-*/%<>!'.includes(ch)) {
+      tokens.push({ kind: 'op', value: ch });
+      i++;
+      continue;
+    }
+
+    if (ch === '(' || ch === ')' || ch === '[' || ch === ']') {
+      tokens.push({ kind: 'punct', value: ch });
+      i++;
+      continue;
+    }
+
+    // Identifiers & keywords
+    if (IDENT_START_RE.test(ch)) {
+      let ident = '';
+      while (i < input.length && IDENT_CONT_RE.test(input[i])) {
+        ident += input[i];
+        i++;
+      }
+
+      if (ident === 'and' || ident === 'かつ') {
+        tokens.push({ kind: 'op', value: '&&' });
+      } else if (ident === 'or' || ident === 'または') {
+        tokens.push({ kind: 'op', value: '||' });
+      } else if (ident === 'not' || ident === 'でない') {
+        tokens.push({ kind: 'op', value: '!' });
+      } else if (ident === 'true' || ident === 'True' || ident === '真') {
+        tokens.push({ kind: 'bool', value: true });
+      } else if (ident === 'false' || ident === 'False' || ident === '偽') {
+        tokens.push({ kind: 'bool', value: false });
+      } else {
+        tokens.push({ kind: 'ident', value: ident });
+      }
+      continue;
+    }
+
+    throw new ParseError(`解釈できない文字「${ch}」が含まれています。`);
   }
 
-  if (segment) {
-    result += inQuote ? segment : transformer(segment);
-  }
-
-  return result;
+  return tokens;
 }
 
-function toJsLiteral(value: Value): string {
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value);
+class Parser {
+  private pos = 0;
+
+  constructor(
+    private readonly tokens: Token[],
+    private readonly variables: Record<string, Value>
+  ) {}
+
+  parse(): Value {
+    if (this.tokens.length === 0) {
+      throw new ParseError('式が空です。');
+    }
+    const val = this.parseOr();
+    if (this.pos < this.tokens.length) {
+      throw new ParseError('式の構文が正しくありません。不要な文字や括弧を確認してください。');
+    }
+    return val;
   }
-  if (typeof value === 'string') {
-    return JSON.stringify(value);
+
+  private peek(): Token | undefined {
+    return this.tokens[this.pos];
   }
-  return '0';
+
+  private consume(): Token {
+    return this.tokens[this.pos++];
+  }
+
+  private matchOp(...ops: string[]): string | null {
+    const tok = this.peek();
+    if (tok && tok.kind === 'op' && ops.includes(tok.value)) {
+      this.pos++;
+      return tok.value;
+    }
+    return null;
+  }
+
+  private parseOr(): Value {
+    let left = this.parseAnd();
+    while (this.matchOp('||')) {
+      const right = this.parseAnd();
+      left = Boolean(left) || Boolean(right);
+    }
+    return left;
+  }
+
+  private parseAnd(): Value {
+    let left = this.parseNot();
+    while (this.matchOp('&&')) {
+      const right = this.parseNot();
+      left = Boolean(left) && Boolean(right);
+    }
+    return left;
+  }
+
+  private parseNot(): Value {
+    if (this.matchOp('!')) {
+      return !Boolean(this.parseNot());
+    }
+    return this.parseComparison();
+  }
+
+  private parseComparison(): Value {
+    let left = this.parseAdditive();
+    const op = this.matchOp('==', '!=', '<', '<=', '>', '>=');
+    if (!op) return left;
+
+    // Support chained comparison like 0 <= x < 10
+    let result = true;
+    let currentLeft = left;
+    let currentOp: string | null = op;
+
+    while (currentOp) {
+      const right = this.parseAdditive();
+      if (Array.isArray(currentLeft) || Array.isArray(right)) {
+        throw new ParseError('配列そのものを直接比較することはできません。要素番号（例: 配列A[0]）を指定してください。');
+      }
+
+      let cmp = false;
+      switch (currentOp) {
+        case '==':
+          cmp = currentLeft === right;
+          break;
+        case '!=':
+          cmp = currentLeft !== right;
+          break;
+        case '<':
+          cmp = Number(currentLeft) < Number(right);
+          break;
+        case '<=':
+          cmp = Number(currentLeft) <= Number(right);
+          break;
+        case '>':
+          cmp = Number(currentLeft) > Number(right);
+          break;
+        case '>=':
+          cmp = Number(currentLeft) >= Number(right);
+          break;
+      }
+      result = result && cmp;
+      currentLeft = right;
+      currentOp = this.matchOp('==', '!=', '<', '<=', '>', '>=');
+    }
+
+    return result;
+  }
+
+  private parseAdditive(): Value {
+    let left = this.parseMultiplicative();
+    let op = this.matchOp('+', '-');
+    while (op) {
+      const right = this.parseMultiplicative();
+      if (op === '+') {
+        if (typeof left === 'string' || typeof right === 'string') {
+          left = `${formatValue(left)}${formatValue(right)}`;
+        } else {
+          left = this.toNumber(left) + this.toNumber(right);
+        }
+      } else {
+        left = this.toNumber(left) - this.toNumber(right);
+      }
+      op = this.matchOp('+', '-');
+    }
+    return left;
+  }
+
+  private parseMultiplicative(): Value {
+    let left = this.parseUnary();
+    let op = this.matchOp('*', '/', '//', '%');
+    while (op) {
+      const right = this.parseUnary();
+      const lNum = this.toNumber(left);
+      const rNum = this.toNumber(right);
+      if (op === '*') {
+        left = lNum * rNum;
+      } else if (op === '/') {
+        if (rNum === 0) throw new ParseError('0で割ることはできません。');
+        left = lNum / rNum;
+      } else if (op === '//') {
+        if (rNum === 0) throw new ParseError('0で割ることはできません。');
+        left = Math.floor(lNum / rNum);
+      } else {
+        if (rNum === 0) throw new ParseError('0で割った余りを求めることはできません。');
+        left = lNum % rNum;
+      }
+      op = this.matchOp('*', '/', '//', '%');
+    }
+    return left;
+  }
+
+  private parseUnary(): Value {
+    const op = this.matchOp('+', '-');
+    if (op === '+') return this.toNumber(this.parseUnary());
+    if (op === '-') return -this.toNumber(this.parseUnary());
+    return this.parsePrimary();
+  }
+
+  private parsePrimary(): Value {
+    const tok = this.peek();
+    if (!tok) {
+      throw new ParseError('式の途中で入力が終わっています。');
+    }
+
+    if (tok.kind === 'number' || tok.kind === 'string' || tok.kind === 'bool') {
+      this.consume();
+      return tok.value;
+    }
+
+    if (tok.kind === 'punct' && tok.value === '(') {
+      this.consume();
+      const val = this.parseOr();
+      const closing = this.peek();
+      if (!closing || closing.kind !== 'punct' || closing.value !== ')') {
+        throw new ParseError('閉じ括弧「)」が足りません。');
+      }
+      this.consume();
+      return val;
+    }
+
+    if (tok.kind === 'ident') {
+      this.consume();
+      const next = this.peek();
+
+      // Function calls: 要素数(配列名) / len(配列名)
+      if (
+        (tok.value === '要素数' || tok.value === 'len') &&
+        next &&
+        next.kind === 'punct' &&
+        next.value === '('
+      ) {
+        this.consume(); // '('
+        const argTok = this.peek();
+        if (!argTok || argTok.kind !== 'ident') {
+          throw new ParseError(`${tok.value}(...) の中には配列名を入れてください。`);
+        }
+        this.consume();
+        const closeParen = this.peek();
+        if (!closeParen || closeParen.kind !== 'punct' || closeParen.value !== ')') {
+          throw new ParseError(`${tok.value}(...) の閉じ括弧「)」が足りません。`);
+        }
+        this.consume();
+        const arrVal = this.variables[argTok.value];
+        if (!Array.isArray(arrVal)) {
+          throw new ParseError(`配列「${argTok.value}」が見つかりません。先に配列を作成してください。`);
+        }
+        return arrVal.length;
+      }
+
+      // Array indexing: name[indexExpr]
+      if (next && next.kind === 'punct' && next.value === '[') {
+        this.consume(); // '['
+        const idxVal = this.parseOr();
+        const closeBracket = this.peek();
+        if (!closeBracket || closeBracket.kind !== 'punct' || closeBracket.value !== ']') {
+          throw new ParseError('配列の添字の閉じ括弧「]」が足りません。');
+        }
+        this.consume();
+
+        const arr = this.variables[tok.value];
+        if (!Array.isArray(arr)) {
+          throw new ParseError(`配列「${tok.value}」が見つかりません。先に配列を作成してください。`);
+        }
+        const idx = Math.trunc(this.toNumber(idxVal));
+        if (!Number.isFinite(idx) || idx < 0 || idx >= arr.length) {
+          throw new ParseError(
+            `要素番号 ${idx} は配列「${tok.value}」（0〜${arr.length - 1}）の範囲外です。`
+          );
+        }
+        return arr[idx];
+      }
+
+      if (!Object.prototype.hasOwnProperty.call(this.variables, tok.value)) {
+        throw new ParseError(`変数「${tok.value}」はまだ値が代入されていません。`);
+      }
+      return this.variables[tok.value];
+    }
+
+    throw new ParseError('式を正しく解釈できませんでした。');
+  }
+
+  private toNumber(val: Value): number {
+    if (typeof val === 'number') {
+      if (!Number.isFinite(val)) throw new ParseError('数値が無限大または不正です。');
+      return val;
+    }
+    if (typeof val === 'boolean') return val ? 1 : 0;
+    if (typeof val === 'string') {
+      const n = Number(val);
+      if (val.trim() !== '' && Number.isFinite(n)) return n;
+      throw new ParseError(`文字列「${val}」を数値として計算することはできません。`);
+    }
+    throw new ParseError('配列そのものを数値として計算することはできません。');
+  }
 }
 
 export function evaluateExpression(
@@ -157,151 +503,16 @@ export function evaluateExpression(
     return { ok: false, error: '式が空です。' };
   }
 
-  if (isStringLiteral(expr)) {
-    return { ok: true, value: unwrapStringLiteral(expr) };
-  }
-
-  // Exact variable match (supports numbers, booleans, strings, or arrays)
-  if (Object.prototype.hasOwnProperty.call(variables, expr)) {
-    return { ok: true, value: variables[expr] };
-  }
-
-  let transformed = expr;
-
-  // Replace 要素数(配列名) or len(配列名)
-  transformed = protectStringsAndReplace(transformed, seg =>
-    seg.replace(
-      /(?:要素数|len)\(\s*([A-Za-z_一-龯ぁ-んァ-ヶ々ー][\w一-龯ぁ-んァ-ヶ々ー]*)\s*\)/g,
-      (_m, arrName: string) => {
-        const val = variables[arrName];
-        if (Array.isArray(val)) return String(val.length);
-        return '0';
-      }
-    )
-  );
-
-  // Replace array element lookups like 配列A[i] or 配列A[i + 1]
-  // Iteratively resolve innermost bracket expressions to support nested indices.
-  let safety = 0;
-  while (safety < 10) {
-    safety++;
-    let replacedAny = false;
-    transformed = protectStringsAndReplace(transformed, seg =>
-      seg.replace(
-        /([A-Za-z_一-龯ぁ-んァ-ヶ々ー][\w一-龯ぁ-んァ-ヶ々ー]*)\s*\[([^\[\]]+)\]/g,
-        (_m, arrName: string, idxExpr: string) => {
-          replacedAny = true;
-          const arr = variables[arrName];
-          if (!Array.isArray(arr)) {
-            return '__ERR_NO_ARRAY__';
-          }
-          const idxRes = evaluateExpression(idxExpr, variables);
-          if (!idxRes.ok) return '__ERR_BAD_INDEX__';
-          const idx = Math.trunc(Number(idxRes.value));
-          if (!Number.isFinite(idx) || idx < 0 || idx >= arr.length) {
-            return '__ERR_OUT_OF_RANGE__';
-          }
-          return toJsLiteral(arr[idx]);
-        }
-      )
-    );
-    if (!replacedAny) break;
-  }
-
-  if (transformed.includes('__ERR_NO_ARRAY__')) {
-    return { ok: false, error: '指定された配列が見つかりません。先に配列を作成してください。' };
-  }
-  if (transformed.includes('__ERR_OUT_OF_RANGE__')) {
-    return { ok: false, error: '配列の要素番号が範囲外です。' };
-  }
-  if (transformed.includes('__ERR_BAD_INDEX__')) {
-    return { ok: false, error: '配列の要素番号を正しく計算できませんでした。' };
-  }
-
-  // Normalize Common Test operators inside non-string segments:
-  // `and` / `かつ` -> `&&`, `or` / `または` -> `||`, `not` / `でない` -> `!`, `≠` -> `!=`, `≦` -> `<=`, `≧` -> `>=`
-  transformed = protectStringsAndReplace(transformed, seg => {
-    let s = seg
-      .replace(/≠/g, '!=')
-      .replace(/≦/g, '<=')
-      .replace(/≧/g, '>=')
-      .replace(/\b(?:and)\b|かつ/g, '&&')
-      .replace(/\b(?:or)\b|または/g, '||')
-      .replace(/\b(?:not)\b|でない/g, '!')
-      .replace(/÷/g, '/');
-
-    // Replace variable names (longest first)
-    const varNames = Object.keys(variables)
-      .filter(name => !Array.isArray(variables[name]))
-      .sort((a, b) => b.length - a.length);
-
-    for (const name of varNames) {
-      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(
-        `(?<![\\w一-龯ぁ-んァ-ヶ々ー])${escaped}(?![\\w一-龯ぁ-んァ-ヶ々ー])`,
-        'g'
-      );
-      s = s.replace(regex, toJsLiteral(variables[name]));
-    }
-    return s;
-  });
-
-  // Check for standalone `=` in expressions (not allowed)
-  const eqCheck = validateConditionExpression(transformed);
-  if (eqCheck.isAssignmentMistake) {
-    return {
-      ok: false,
-      error: eqCheck.errorMessage ?? '式の中に単独の「=」が含まれています。比較には「==」を使用してください。',
-    };
-  }
-
-  // Reject any leftover unresolved identifiers outside string literals
-  let hasLeftoverIdentifier = false;
-  protectStringsAndReplace(transformed, seg => {
-    if (/[A-Za-z_一-龯ぁ-んァ-ヶ々ー]/.test(seg)) {
-      hasLeftoverIdentifier = true;
-    }
-    return seg;
-  });
-
-  if (hasLeftoverIdentifier) {
-    return {
-      ok: false,
-      error: `未定義の変数または解釈できない文字が式「${expr}」に含まれています。`,
-    };
-  }
-
-  // Strict character allowlist outside strings
-  let hasInvalidChars = false;
-  protectStringsAndReplace(transformed, seg => {
-    if (!/^[0-9+\-*/%().<>=!&| \t]*$/.test(seg)) {
-      hasInvalidChars = true;
-    }
-    return seg;
-  });
-
-  if (hasInvalidChars) {
-    return {
-      ok: false,
-      error: `式「${expr}」に使用できない記号が含まれています。`,
-    };
-  }
-
   try {
-    const result = Function(`"use strict"; return (${transformed});`)();
-    if (
-      typeof result === 'number' ||
-      typeof result === 'boolean' ||
-      typeof result === 'string'
-    ) {
-      if (typeof result === 'number' && !Number.isFinite(result)) {
-        return { ok: false, error: '0で割るなど、計算結果が無限大または不正な数値になりました。' };
-      }
-      return { ok: true, value: result };
+    const tokens = tokenize(expr);
+    const parser = new Parser(tokens, variables);
+    const value = parser.parse();
+    return { ok: true, value };
+  } catch (err) {
+    if (err instanceof ParseError) {
+      return { ok: false, error: err.message };
     }
-    return { ok: false, error: `式「${expr}」の計算結果が不正です。` };
-  } catch {
-    return { ok: false, error: `式「${expr}」の構文が正しくありません。` };
+    return { ok: false, error: `式「${expr}」の計算中にエラーが発生しました。` };
   }
 }
 
@@ -331,8 +542,4 @@ export function formatValue(value: Value | undefined): string {
     return String(Number(value.toFixed(5)));
   }
   return String(value);
-}
-
-export function isValidIdentifierStart(name: string): boolean {
-  return name.length > 0 && IDENT_CHAR_RE.test(name[0]);
 }

@@ -1,7 +1,7 @@
 import { evaluateCondition, evaluateExpression, formatValue } from './evaluator';
 import type { Block, ExecutionFrame, HistoryEntry, RuntimeState, Value } from './types';
 
-const MAX_FOR_ITERATIONS = 10000;
+const MAX_EXECUTION_STEPS = 10000;
 
 function cloneValue(val: Value): Value {
   return Array.isArray(val) ? [...val] : val;
@@ -75,11 +75,19 @@ function failRuntime(
 
 /**
  * Executes exactly ONE dynamic step using live variable values.
- * Evaluates `if` conditions and `for` bounds at runtime, fixing static pre-expansion bugs.
  */
 export function stepRuntime(state: RuntimeState): RuntimeState {
   if (state.finished || state.error) {
     return state;
+  }
+
+  if (state.stepCount >= MAX_EXECUTION_STEPS) {
+    return failRuntime(
+      state,
+      state.currentBlockId ?? 0,
+      '実行上限',
+      `実行ステップ数が ${MAX_EXECUTION_STEPS} 回を超えたため、無限ループ防止のため停止しました。`
+    );
   }
 
   const frames: ExecutionFrame[] = state.frames.map(f => ({ ...f }));
@@ -362,7 +370,6 @@ export function stepRuntime(state: RuntimeState): RuntimeState {
           };
         }
 
-        // display
         const val = existing[idx];
         return {
           ...state,
@@ -401,21 +408,107 @@ export function stepRuntime(state: RuntimeState): RuntimeState {
           return failRuntime(state, block.id, `もし ${block.condition} ならば`, condRes.error);
         }
 
-        const isTrue = condRes.value;
-        let explanation = `条件「${block.condition}」を判定 → ${isTrue ? '真（True）' : '偽（False）'}。`;
-
-        if (isTrue) {
+        if (condRes.value) {
+          let explanation = `条件「${block.condition}」を判定 → 真（True）。`;
           if (block.children.length > 0) {
             frames.push({ kind: 'seq', blocks: block.children, index: 0 });
             explanation += ' 「ならば」の中の処理へ進みます。';
           } else {
             explanation += ' 中身が空のため次へ進みます。';
           }
-        } else if (block.elseChildren.length > 0) {
+          return {
+            ...state,
+            frames,
+            stepCount: nextStep,
+            finished: frames.length === 0,
+            currentBlockId: block.id,
+            currentBranch: 'main',
+            lastExplanation: explanation,
+            history: [
+              ...state.history,
+              {
+                stepNumber: nextStep,
+                blockId: block.id,
+                process: `もし ${block.condition} ならば`,
+                change: '真 → 実行',
+                kind: 'if',
+              },
+            ],
+            traceRows: [
+              ...state.traceRows,
+              {
+                stepNumber: nextStep,
+                blockId: block.id,
+                summary: `判定: ${block.condition} (真)`,
+                variables: cloneVariables(state.variables),
+              },
+            ],
+          };
+        }
+
+        // Check `そうでなくもし` (else-if) branches in order
+        const elseIfBranches = block.elseIfBranches ?? [];
+        for (const branch of elseIfBranches) {
+          const brRes = evaluateCondition(branch.condition, state.variables);
+          if (!brRes.ok) {
+            return failRuntime(
+              state,
+              block.id,
+              `そうでなくもし ${branch.condition} ならば`,
+              brRes.error
+            );
+          }
+          if (brRes.value) {
+            let explanation = `最初の条件「${block.condition}」は偽でしたが、次の条件「${branch.condition}」は真（True）です。`;
+            if (branch.children.length > 0) {
+              frames.push({ kind: 'seq', blocks: branch.children, index: 0 });
+              explanation += ' 「そうでなくもし」の中の処理へ進みます。';
+            } else {
+              explanation += ' 中身が空のため次へ進みます。';
+            }
+            return {
+              ...state,
+              frames,
+              stepCount: nextStep,
+              finished: frames.length === 0,
+              currentBlockId: block.id,
+              currentBranch: `elseIf-${branch.id}`,
+              lastExplanation: explanation,
+              history: [
+                ...state.history,
+                {
+                  stepNumber: nextStep,
+                  blockId: block.id,
+                  process: `そうでなくもし ${branch.condition} ならば`,
+                  change: '真 → 実行',
+                  kind: 'if',
+                },
+              ],
+              traceRows: [
+                ...state.traceRows,
+                {
+                  stepNumber: nextStep,
+                  blockId: block.id,
+                  summary: `判定: ${branch.condition} (真)`,
+                  variables: cloneVariables(state.variables),
+                },
+              ],
+            };
+          }
+        }
+
+        // None matched -> elseChildren or skip
+        const hasElse = block.elseChildren.length > 0;
+        let explanation = `条件「${block.condition}」`;
+        if (elseIfBranches.length > 0) {
+          explanation += `およびすべての「そうでなくもし」`;
+        }
+        explanation += hasElse
+          ? 'が偽だったため、「そうでなければ」の中の処理へ進みます。'
+          : 'が偽だったためスキップします。';
+
+        if (hasElse) {
           frames.push({ kind: 'seq', blocks: block.elseChildren, index: 0 });
-          explanation += ' 「そうでなければ」の中の処理へ進みます。';
-        } else {
-          explanation += ' 条件を満たさないため中をスキップします。';
         }
 
         return {
@@ -424,7 +517,7 @@ export function stepRuntime(state: RuntimeState): RuntimeState {
           stepCount: nextStep,
           finished: frames.length === 0,
           currentBlockId: block.id,
-          currentBranch: 'main',
+          currentBranch: hasElse ? 'else' : 'main',
           lastExplanation: explanation,
           history: [
             ...state.history,
@@ -432,7 +525,7 @@ export function stepRuntime(state: RuntimeState): RuntimeState {
               stepNumber: nextStep,
               blockId: block.id,
               process: `もし ${block.condition} ならば`,
-              change: isTrue ? '真 → 実行' : block.elseChildren.length > 0 ? '偽 → そうでなければ' : '偽 → スキップ',
+              change: hasElse ? '偽 → そうでなければ' : '偽 → スキップ',
               kind: 'if',
             },
           ],
@@ -441,7 +534,79 @@ export function stepRuntime(state: RuntimeState): RuntimeState {
             {
               stepNumber: nextStep,
               blockId: block.id,
-              summary: `判定: ${block.condition} (${isTrue ? '真' : '偽'})`,
+              summary: `判定: ${block.condition} (偽)`,
+              variables: cloneVariables(state.variables),
+            },
+          ],
+        };
+      }
+
+      if (block.type === 'while') {
+        const condRes = evaluateCondition(block.condition, state.variables);
+        if (!condRes.ok) {
+          return failRuntime(state, block.id, `${block.condition} の間繰り返す`, condRes.error);
+        }
+
+        if (!condRes.value) {
+          return {
+            ...state,
+            frames,
+            stepCount: nextStep,
+            finished: frames.length === 0,
+            currentBlockId: block.id,
+            currentBranch: 'main',
+            lastExplanation: `条件「${block.condition}」が偽（False）になったため、while 繰り返しを終了します。`,
+            history: [
+              ...state.history,
+              {
+                stepNumber: nextStep,
+                blockId: block.id,
+                process: `while ${block.condition}`,
+                change: '偽 → 終了',
+                kind: 'while',
+              },
+            ],
+            traceRows: [
+              ...state.traceRows,
+              {
+                stepNumber: nextStep,
+                blockId: block.id,
+                summary: `while判定: ${block.condition} (偽・終了)`,
+                variables: cloneVariables(state.variables),
+              },
+            ],
+          };
+        }
+
+        frames.push({ kind: 'while', block });
+        if (block.children.length > 0) {
+          frames.push({ kind: 'seq', blocks: block.children, index: 0 });
+        }
+
+        return {
+          ...state,
+          frames,
+          stepCount: nextStep,
+          finished: false,
+          currentBlockId: block.id,
+          currentBranch: 'main',
+          lastExplanation: `条件「${block.condition}」が真（True）なので、繰り返しの中の処理を実行します。`,
+          history: [
+            ...state.history,
+            {
+              stepNumber: nextStep,
+              blockId: block.id,
+              process: `while ${block.condition}`,
+              change: '真 → 中を実行',
+              kind: 'while',
+            },
+          ],
+          traceRows: [
+            ...state.traceRows,
+            {
+              stepNumber: nextStep,
+              blockId: block.id,
+              summary: `while判定: ${block.condition} (真)`,
               variables: cloneVariables(state.variables),
             },
           ],
@@ -527,7 +692,6 @@ export function stepRuntime(state: RuntimeState): RuntimeState {
           currentValue: startVal,
           endValue: endVal,
           stepValue: stepVal,
-          waitingBody: true,
         });
         if (block.children.length > 0) {
           frames.push({ kind: 'seq', blocks: block.children, index: 0 });
@@ -566,21 +730,90 @@ export function stepRuntime(state: RuntimeState): RuntimeState {
       }
     }
 
+    if (top.kind === 'while') {
+      const nextStep = state.stepCount + 1;
+      const condRes = evaluateCondition(top.block.condition, state.variables);
+      if (!condRes.ok) {
+        return failRuntime(
+          state,
+          top.block.id,
+          `${top.block.condition} の間繰り返す`,
+          condRes.error
+        );
+      }
+
+      if (!condRes.value) {
+        frames.pop();
+        return {
+          ...state,
+          frames,
+          stepCount: nextStep,
+          finished: frames.length === 0,
+          currentBlockId: top.block.id,
+          currentBranch: 'main',
+          lastExplanation: `条件「${top.block.condition}」が偽（False）になったため、while 繰り返しを終了します。`,
+          history: [
+            ...state.history,
+            {
+              stepNumber: nextStep,
+              blockId: top.block.id,
+              process: `while ${top.block.condition}`,
+              change: '偽 → ループ終了',
+              kind: 'while',
+            },
+          ],
+          traceRows: [
+            ...state.traceRows,
+            {
+              stepNumber: nextStep,
+              blockId: top.block.id,
+              summary: `while判定: ${top.block.condition} (偽・終了)`,
+              variables: cloneVariables(state.variables),
+            },
+          ],
+        };
+      }
+
+      if (top.block.children.length > 0) {
+        frames.push({ kind: 'seq', blocks: top.block.children, index: 0 });
+      }
+
+      return {
+        ...state,
+        frames,
+        stepCount: nextStep,
+        finished: false,
+        currentBlockId: top.block.id,
+        currentBranch: 'main',
+        lastExplanation: `条件「${top.block.condition}」がまだ真（True）のため、次の周回を実行します。`,
+        history: [
+          ...state.history,
+          {
+            stepNumber: nextStep,
+            blockId: top.block.id,
+            process: `while ${top.block.condition}`,
+            change: '真 → 継続',
+            kind: 'while',
+          },
+        ],
+        traceRows: [
+          ...state.traceRows,
+          {
+            stepNumber: nextStep,
+            blockId: top.block.id,
+            summary: `while判定: ${top.block.condition} (真)`,
+            variables: cloneVariables(state.variables),
+          },
+        ],
+      };
+    }
+
     if (top.kind === 'for') {
       const nextStep = state.stepCount + 1;
       const varName = top.block.variable.trim() || 'i';
       const nextVal = top.currentValue + top.stepValue;
       const shouldContinue =
         top.stepValue > 0 ? nextVal <= top.endValue : nextVal >= top.endValue;
-
-      if (nextStep > MAX_FOR_ITERATIONS) {
-        return failRuntime(
-          state,
-          top.block.id,
-          '繰り返し上限',
-          `実行ステップ数が ${MAX_FOR_ITERATIONS} 回を超えたため、安全のため停止しました。`
-        );
-      }
 
       if (!shouldContinue) {
         frames.pop();

@@ -356,7 +356,7 @@ export const RightDeck: React.FC<RightDeckProps> = ({
               const isActive =
                 runtime.currentBlockId !== null &&
                 line.blockId === runtime.currentBlockId &&
-                line.branch === 'main';
+                line.branchKey === (runtime.currentBranch ?? 'main');
               return (
                 <div
                   key={line.lineNumber}

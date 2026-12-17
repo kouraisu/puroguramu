@@ -1,4 +1,4 @@
-import type { Block, BlockType, BranchKind } from './types';
+import type { Block, BlockType, BranchTarget, ElseIfBranch } from './types';
 
 export function createBlock(type: BlockType, id: number): Block {
   switch (type) {
@@ -25,12 +25,20 @@ export function createBlock(type: BlockType, id: number): Block {
         step: '1',
         children: [],
       };
+    case 'while':
+      return {
+        id,
+        type: 'while',
+        condition: 'x < 5',
+        children: [],
+      };
     case 'if':
       return {
         id,
         type: 'if',
         condition: 'x == 0',
         children: [],
+        elseIfBranches: [],
         elseChildren: [],
       };
     case 'array':
@@ -51,10 +59,14 @@ export function getMaxBlockId(blocks: Block[]): number {
   let max = 0;
   for (const b of blocks) {
     if (b.id > max) max = b.id;
-    if (b.type === 'for') {
+    if (b.type === 'for' || b.type === 'while') {
       max = Math.max(max, getMaxBlockId(b.children));
     } else if (b.type === 'if') {
       max = Math.max(max, getMaxBlockId(b.children), getMaxBlockId(b.elseChildren));
+      for (const branch of b.elseIfBranches ?? []) {
+        if (branch.id > max) max = branch.id;
+        max = Math.max(max, getMaxBlockId(branch.children));
+      }
     }
   }
   return max;
@@ -63,12 +75,18 @@ export function getMaxBlockId(blocks: Block[]): number {
 export function findBlock(blocks: Block[], id: number): Block | null {
   for (const b of blocks) {
     if (b.id === id) return b;
-    if (b.type === 'for') {
+    if (b.type === 'for' || b.type === 'while') {
       const found = findBlock(b.children, id);
       if (found) return found;
     } else if (b.type === 'if') {
-      const found = findBlock(b.children, id) ?? findBlock(b.elseChildren, id);
-      if (found) return found;
+      const inMain = findBlock(b.children, id);
+      if (inMain) return inMain;
+      for (const branch of b.elseIfBranches ?? []) {
+        const inBranch = findBlock(branch.children, id);
+        if (inBranch) return inBranch;
+      }
+      const inElse = findBlock(b.elseChildren, id);
+      if (inElse) return inElse;
     }
   }
   return null;
@@ -78,21 +96,22 @@ export function isDescendant(blocks: Block[], ancestorId: number, targetId: numb
   if (ancestorId === targetId) return true;
   const ancestor = findBlock(blocks, ancestorId);
   if (!ancestor) return false;
-  if (ancestor.type === 'for') {
+  if (ancestor.type === 'for' || ancestor.type === 'while') {
     return findBlock(ancestor.children, targetId) !== null;
   }
   if (ancestor.type === 'if') {
-    return (
-      findBlock(ancestor.children, targetId) !== null ||
-      findBlock(ancestor.elseChildren, targetId) !== null
-    );
+    if (findBlock(ancestor.children, targetId) !== null) return true;
+    for (const branch of ancestor.elseIfBranches ?? []) {
+      if (findBlock(branch.children, targetId) !== null) return true;
+    }
+    return findBlock(ancestor.elseChildren, targetId) !== null;
   }
   return false;
 }
 
 export function cloneBlockWithNewIds(block: Block, allocateId: () => number): Block {
   const newId = allocateId();
-  if (block.type === 'for') {
+  if (block.type === 'for' || block.type === 'while') {
     return {
       ...block,
       id: newId,
@@ -104,6 +123,11 @@ export function cloneBlockWithNewIds(block: Block, allocateId: () => number): Bl
       ...block,
       id: newId,
       children: block.children.map(c => cloneBlockWithNewIds(c, allocateId)),
+      elseIfBranches: (block.elseIfBranches ?? []).map(br => ({
+        ...br,
+        id: allocateId(),
+        children: br.children.map(c => cloneBlockWithNewIds(c, allocateId)),
+      })),
       elseChildren: block.elseChildren.map(c => cloneBlockWithNewIds(c, allocateId)),
     };
   }
@@ -122,18 +146,27 @@ function removeFromTree(
       removed = b;
       continue;
     }
-    if (b.type === 'for') {
+    if (b.type === 'for' || b.type === 'while') {
       const res = removeFromTree(b.children, id);
       if (res.removed) removed = res.removed;
       next.push({ ...b, children: res.next });
     } else if (b.type === 'if') {
       const resMain = removeFromTree(b.children, id);
-      const resElse = removeFromTree(b.elseChildren, id);
       if (resMain.removed) removed = resMain.removed;
+
+      const nextElseIf: ElseIfBranch[] = (b.elseIfBranches ?? []).map(br => {
+        const resBr = removeFromTree(br.children, id);
+        if (resBr.removed) removed = resBr.removed;
+        return { ...br, children: resBr.next };
+      });
+
+      const resElse = removeFromTree(b.elseChildren, id);
       if (resElse.removed) removed = resElse.removed;
+
       next.push({
         ...b,
         children: resMain.next,
+        elseIfBranches: nextElseIf,
         elseChildren: resElse.next,
       });
     } else {
@@ -157,13 +190,17 @@ export function updateBlock(
     if (b.id === id) {
       return updater(b);
     }
-    if (b.type === 'for') {
+    if (b.type === 'for' || b.type === 'while') {
       return { ...b, children: updateBlock(b.children, id, updater) };
     }
     if (b.type === 'if') {
       return {
         ...b,
         children: updateBlock(b.children, id, updater),
+        elseIfBranches: (b.elseIfBranches ?? []).map(br => ({
+          ...br,
+          children: updateBlock(br.children, id, updater),
+        })),
         elseChildren: updateBlock(b.elseChildren, id, updater),
       };
     }
@@ -175,7 +212,7 @@ export function insertBlock(
   blocks: Block[],
   newBlock: Block,
   parentId: number | null,
-  branch: BranchKind = 'children',
+  target: BranchTarget = { kind: 'children' },
   index?: number
 ): Block[] {
   if (parentId === null) {
@@ -187,29 +224,50 @@ export function insertBlock(
 
   return blocks.map(b => {
     if (b.id === parentId) {
-      if (b.type === 'for') {
+      if (b.type === 'for' || b.type === 'while') {
         const copy = [...b.children];
         const insertAt = index === undefined ? copy.length : Math.max(0, Math.min(index, copy.length));
         copy.splice(insertAt, 0, newBlock);
         return { ...b, children: copy };
       }
       if (b.type === 'if') {
-        const list = branch === 'elseChildren' ? [...b.elseChildren] : [...b.children];
+        if (target.kind === 'elseChildren') {
+          const list = [...b.elseChildren];
+          const insertAt = index === undefined ? list.length : Math.max(0, Math.min(index, list.length));
+          list.splice(insertAt, 0, newBlock);
+          return { ...b, elseChildren: list };
+        }
+        if (target.kind === 'elseIf') {
+          return {
+            ...b,
+            elseIfBranches: (b.elseIfBranches ?? []).map(br => {
+              if (br.id !== target.branchId) return br;
+              const list = [...br.children];
+              const insertAt =
+                index === undefined ? list.length : Math.max(0, Math.min(index, list.length));
+              list.splice(insertAt, 0, newBlock);
+              return { ...br, children: list };
+            }),
+          };
+        }
+        const list = [...b.children];
         const insertAt = index === undefined ? list.length : Math.max(0, Math.min(index, list.length));
         list.splice(insertAt, 0, newBlock);
-        return branch === 'elseChildren'
-          ? { ...b, elseChildren: list }
-          : { ...b, children: list };
+        return { ...b, children: list };
       }
     }
-    if (b.type === 'for') {
-      return { ...b, children: insertBlock(b.children, newBlock, parentId, branch, index) };
+    if (b.type === 'for' || b.type === 'while') {
+      return { ...b, children: insertBlock(b.children, newBlock, parentId, target, index) };
     }
     if (b.type === 'if') {
       return {
         ...b,
-        children: insertBlock(b.children, newBlock, parentId, branch, index),
-        elseChildren: insertBlock(b.elseChildren, newBlock, parentId, branch, index),
+        children: insertBlock(b.children, newBlock, parentId, target, index),
+        elseIfBranches: (b.elseIfBranches ?? []).map(br => ({
+          ...br,
+          children: insertBlock(br.children, newBlock, parentId, target, index),
+        })),
+        elseChildren: insertBlock(b.elseChildren, newBlock, parentId, target, index),
       };
     }
     return b;
@@ -220,7 +278,7 @@ export function moveBlockToContainer(
   blocks: Block[],
   draggedId: number,
   targetParentId: number | null,
-  targetBranch: BranchKind = 'children',
+  target: BranchTarget = { kind: 'children' },
   targetIndex?: number
 ): Block[] {
   if (targetParentId !== null && isDescendant(blocks, draggedId, targetParentId)) {
@@ -229,7 +287,7 @@ export function moveBlockToContainer(
 
   const { next, removed } = removeFromTree(blocks, draggedId);
   if (!removed) return blocks;
-  return insertBlock(next, removed, targetParentId, targetBranch, targetIndex);
+  return insertBlock(next, removed, targetParentId, target, targetIndex);
 }
 
 export function moveBlockRelative(
@@ -247,13 +305,17 @@ export function moveBlockRelative(
   }
 
   return blocks.map(b => {
-    if (b.type === 'for') {
+    if (b.type === 'for' || b.type === 'while') {
       return { ...b, children: moveBlockRelative(b.children, id, direction) };
     }
     if (b.type === 'if') {
       return {
         ...b,
         children: moveBlockRelative(b.children, id, direction),
+        elseIfBranches: (b.elseIfBranches ?? []).map(br => ({
+          ...br,
+          children: moveBlockRelative(br.children, id, direction),
+        })),
         elseChildren: moveBlockRelative(b.elseChildren, id, direction),
       };
     }
@@ -261,15 +323,11 @@ export function moveBlockRelative(
   });
 }
 
-/**
- * Moves a block inside the immediately preceding `for` or `if` sibling
- * so mobile/keyboard users don't have to rely on drag-and-drop.
- */
 export function indentBlockIntoPrevious(blocks: Block[], id: number): Block[] {
   const idx = blocks.findIndex(b => b.id === id);
   if (idx > 0) {
     const prev = blocks[idx - 1];
-    if (prev.type === 'for' || prev.type === 'if') {
+    if (prev.type === 'for' || prev.type === 'while' || prev.type === 'if') {
       const target = blocks[idx];
       const copy = [...blocks];
       copy.splice(idx, 1);
@@ -283,13 +341,17 @@ export function indentBlockIntoPrevious(blocks: Block[], id: number): Block[] {
   }
 
   return blocks.map(b => {
-    if (b.type === 'for') {
+    if (b.type === 'for' || b.type === 'while') {
       return { ...b, children: indentBlockIntoPrevious(b.children, id) };
     }
     if (b.type === 'if') {
       return {
         ...b,
         children: indentBlockIntoPrevious(b.children, id),
+        elseIfBranches: (b.elseIfBranches ?? []).map(br => ({
+          ...br,
+          children: indentBlockIntoPrevious(br.children, id),
+        })),
         elseChildren: indentBlockIntoPrevious(b.elseChildren, id),
       };
     }
@@ -297,26 +359,20 @@ export function indentBlockIntoPrevious(blocks: Block[], id: number): Block[] {
   });
 }
 
-/**
- * Moves a nested block out to its parent's list immediately after the parent.
- */
 export function outdentBlock(blocks: Block[], id: number): Block[] {
   const result: Block[] = [];
-  let changed = false;
 
   for (const b of blocks) {
-    if (b.type === 'for') {
+    if (b.type === 'for' || b.type === 'while') {
       const idx = b.children.findIndex(c => c.id === id);
       if (idx !== -1) {
         const target = b.children[idx];
         const nextChildren = [...b.children];
         nextChildren.splice(idx, 1);
         result.push({ ...b, children: nextChildren }, target);
-        changed = true;
         continue;
       }
-      const nested = outdentBlock(b.children, id);
-      result.push({ ...b, children: nested });
+      result.push({ ...b, children: outdentBlock(b.children, id) });
     } else if (b.type === 'if') {
       const idxMain = b.children.findIndex(c => c.id === id);
       if (idxMain !== -1) {
@@ -324,21 +380,37 @@ export function outdentBlock(blocks: Block[], id: number): Block[] {
         const nextChildren = [...b.children];
         nextChildren.splice(idxMain, 1);
         result.push({ ...b, children: nextChildren }, target);
-        changed = true;
         continue;
       }
+
+      let foundInElseIf: Block | null = null;
+      const nextElseIf = (b.elseIfBranches ?? []).map(br => {
+        const idxBr = br.children.findIndex(c => c.id === id);
+        if (idxBr !== -1) {
+          foundInElseIf = br.children[idxBr];
+          const copy = [...br.children];
+          copy.splice(idxBr, 1);
+          return { ...br, children: copy };
+        }
+        return { ...br, children: outdentBlock(br.children, id) };
+      });
+      if (foundInElseIf) {
+        result.push({ ...b, elseIfBranches: nextElseIf }, foundInElseIf);
+        continue;
+      }
+
       const idxElse = b.elseChildren.findIndex(c => c.id === id);
       if (idxElse !== -1) {
         const target = b.elseChildren[idxElse];
         const nextElse = [...b.elseChildren];
         nextElse.splice(idxElse, 1);
         result.push({ ...b, elseChildren: nextElse }, target);
-        changed = true;
         continue;
       }
       result.push({
         ...b,
         children: outdentBlock(b.children, id),
+        elseIfBranches: nextElseIf,
         elseChildren: outdentBlock(b.elseChildren, id),
       });
     } else {
@@ -346,7 +418,7 @@ export function outdentBlock(blocks: Block[], id: number): Block[] {
     }
   }
 
-  return changed ? result : result;
+  return result;
 }
 
 export function duplicateBlockInPlace(
@@ -361,13 +433,17 @@ export function duplicateBlockInPlace(
     return copy;
   }
   return blocks.map(b => {
-    if (b.type === 'for') {
+    if (b.type === 'for' || b.type === 'while') {
       return { ...b, children: duplicateBlockInPlace(b.children, id, allocateId) };
     }
     if (b.type === 'if') {
       return {
         ...b,
         children: duplicateBlockInPlace(b.children, id, allocateId),
+        elseIfBranches: (b.elseIfBranches ?? []).map(br => ({
+          ...br,
+          children: duplicateBlockInPlace(br.children, id, allocateId),
+        })),
         elseChildren: duplicateBlockInPlace(b.elseChildren, id, allocateId),
       };
     }
@@ -375,20 +451,22 @@ export function duplicateBlockInPlace(
   });
 }
 
-export function canIndentBlock(blocks: Block[], id: number): boolean {
-  const idx = blocks.findIndex(b => b.id === id);
-  if (idx > 0) {
-    const prev = blocks[idx - 1];
-    return prev.type === 'for' || prev.type === 'if';
-  }
-  for (const b of blocks) {
-    if (b.type === 'for' && canIndentBlock(b.children, id)) return true;
-    if (
-      b.type === 'if' &&
-      (canIndentBlock(b.children, id) || canIndentBlock(b.elseChildren, id))
-    ) {
-      return true;
+export function normalizeBlocks(blocks: Block[]): Block[] {
+  return blocks.map(b => {
+    if (b.type === 'for' || b.type === 'while') {
+      return { ...b, children: normalizeBlocks(b.children) };
     }
-  }
-  return false;
+    if (b.type === 'if') {
+      return {
+        ...b,
+        children: normalizeBlocks(b.children),
+        elseIfBranches: (b.elseIfBranches ?? []).map(br => ({
+          ...br,
+          children: normalizeBlocks(br.children),
+        })),
+        elseChildren: normalizeBlocks(b.elseChildren ?? []),
+      };
+    }
+    return b;
+  });
 }

@@ -5,9 +5,11 @@ import {
   evaluateExpression,
   validateConditionExpression,
 } from './evaluator';
+import { FILL_BLANK_PROBLEMS } from './fillBlankProblems';
 import { createInitialRuntime, stepRuntime } from './interpreter';
 import { PROBLEMS, checkProblemOutput, createSampleProgram } from './problems';
 import { generatePseudocode } from './pseudocode';
+import { decodeProgramFromParam, encodeProgramToParam } from './share';
 import {
   indentBlockIntoPrevious,
   moveBlockToContainer,
@@ -47,36 +49,68 @@ test('distinguishes = (assignment) and == (comparison) in conditions', () => {
   assert.equal(condErr.ok, false);
 });
 
-test('evaluates if branch dynamically after variable assignment', () => {
-  const program: Block[] = [
-    { id: 1, type: 'assign', variable: 'x', expression: '10' },
-    {
-      id: 2,
-      type: 'if',
-      condition: 'x > 5',
-      children: [{ id: 3, type: 'print', expression: 'x' }],
-      elseChildren: [{ id: 4, type: 'print', expression: '"small"' }],
-    },
-  ];
-  const state = runToCompletion(program);
-  assert.equal(state.error, null);
-  assert.deepEqual(state.output, [10]);
+test('supports integer floor division (//) with correct precedence and zero check', () => {
+  assert.deepEqual(evaluateExpression('7 // 2', {}), { ok: true, value: 3 });
+  assert.deepEqual(evaluateExpression('10 + 7 // 2', {}), { ok: true, value: 13 });
+  assert.deepEqual(evaluateExpression('(10 + 7) // 2', {}), { ok: true, value: 8 });
+  const divZero = evaluateExpression('7 // 0', {});
+  assert.equal(divZero.ok, false);
 });
 
-test('executes else branch when if condition is false', () => {
-  const program: Block[] = [
-    { id: 1, type: 'assign', variable: 'x', expression: '3' },
+test('evaluates if / else if (そうでなくもし) / else branches accurately', () => {
+  const buildScoreProg = (score: number): Block[] => [
+    { id: 1, type: 'assign', variable: 'score', expression: String(score) },
     {
       id: 2,
       type: 'if',
-      condition: 'x == 10',
-      children: [{ id: 3, type: 'print', expression: '"ten"' }],
-      elseChildren: [{ id: 4, type: 'print', expression: '"other"' }],
+      condition: 'score >= 80',
+      children: [{ id: 3, type: 'print', expression: '"A"' }],
+      elseIfBranches: [
+        {
+          id: 4,
+          condition: 'score >= 60',
+          children: [{ id: 5, type: 'print', expression: '"B"' }],
+        },
+      ],
+      elseChildren: [{ id: 6, type: 'print', expression: '"C"' }],
     },
   ];
-  const state = runToCompletion(program);
+
+  assert.deepEqual(runToCompletion(buildScoreProg(90)).output, ['A']);
+  assert.deepEqual(runToCompletion(buildScoreProg(70)).output, ['B']);
+  assert.deepEqual(runToCompletion(buildScoreProg(40)).output, ['C']);
+});
+
+test('executes while loops dynamically and prevents infinite loops', () => {
+  const prog: Block[] = [
+    { id: 1, type: 'assign', variable: 'n', expression: '253' },
+    { id: 2, type: 'assign', variable: 'sum', expression: '0' },
+    {
+      id: 3,
+      type: 'while',
+      condition: 'n > 0',
+      children: [
+        { id: 4, type: 'assign', variable: 'sum', expression: 'sum + (n % 10)' },
+        { id: 5, type: 'assign', variable: 'n', expression: 'n // 10' },
+      ],
+    },
+    { id: 6, type: 'print', expression: 'sum' },
+  ];
+  const state = runToCompletion(prog);
   assert.equal(state.error, null);
-  assert.deepEqual(state.output, ['other']);
+  assert.deepEqual(state.output, [10]);
+
+  const infiniteProg: Block[] = [
+    { id: 1, type: 'assign', variable: 'x', expression: '1' },
+    {
+      id: 2,
+      type: 'while',
+      condition: 'x > 0',
+      children: [{ id: 3, type: 'assign', variable: 'x', expression: 'x + 1' }],
+    },
+  ];
+  const infState = runToCompletion(infiniteProg, 10500);
+  assert.ok(infState.error && infState.error.includes('無限ループ'));
 });
 
 test('evaluates for bounds dynamically from prior variables', () => {
@@ -112,7 +146,7 @@ test('preserves string variables across assign and print', () => {
   assert.deepEqual(eqCheck, { ok: true, value: true });
 });
 
-test('nested for generates pseudocode with inner loop variable name', () => {
+test('nested for and while generate accurate pseudocode', () => {
   const program: Block[] = [
     {
       id: 1,
@@ -133,30 +167,41 @@ test('nested for generates pseudocode with inner loop variable name', () => {
         },
       ],
     },
+    {
+      id: 4,
+      type: 'while',
+      condition: 'x > 0',
+      children: [],
+    },
   ];
   const lines = generatePseudocode(program);
   assert.equal(lines[1].indent, 1);
   assert.match(lines[1].text, /^j を 1 から 3 まで/);
+  assert.equal(lines[3].text, 'x > 0 の間繰り返す:');
 });
 
 test('tree helpers guard against descendant drop and support indent/outdent', () => {
   const sample = createSampleProgram();
-  // Attempt to move parent `for` (id=2) inside its own child or itself -> unchanged
-  const guarded = moveBlockToContainer(sample, 2, 2, 'children');
+  const guarded = moveBlockToContainer(sample, 2, 2, { kind: 'children' });
   assert.equal(guarded.length, 3);
 
-  // Indent print (id=4) into preceding for (id=2)
   const indented = indentBlockIntoPrevious(sample, 4);
   assert.equal(indented.length, 2);
   assert.equal((indented[1] as Extract<Block, { type: 'for' }>).children.length, 2);
 
-  // Outdent print (id=4) back out
   const outdented = outdentBlock(indented, 4);
   assert.equal(outdented.length, 3);
   assert.equal(outdented[2].id, 4);
 });
 
-test('all level sample solutions produce expected outputs', () => {
+test('URL encoding and decoding preserves Japanese programs with while and else-if', () => {
+  const problem3 = PROBLEMS[2].sampleSolution();
+  const encoded = encodeProgramToParam(problem3);
+  const decoded = decodeProgramFromParam(encoded);
+  assert.deepEqual(decoded, problem3);
+});
+
+test('all level sample solutions and fill-blank solutions run cleanly', () => {
   for (const problem of PROBLEMS) {
     const state = runToCompletion(problem.sampleSolution());
     assert.equal(state.error, null, `Problem ${problem.id} failed: ${state.error}`);
@@ -165,5 +210,16 @@ test('all level sample solutions produce expected outputs', () => {
       true,
       `Problem ${problem.id} output mismatch: ${JSON.stringify(state.output)}`
     );
+  }
+
+  for (const fb of FILL_BLANK_PROBLEMS) {
+    const selected: Record<string, string> = {};
+    for (const blank of fb.blanks) {
+      selected[blank.key] = blank.choices[blank.correctChoiceIndex];
+    }
+    const blocks = fb.buildBlocksWithChoices(selected);
+    const state = runToCompletion(blocks);
+    assert.equal(state.error, null, `Fill-blank ${fb.id} failed: ${state.error}`);
+    assert.ok(state.output.length > 0, `Fill-blank ${fb.id} produced no output`);
   }
 });

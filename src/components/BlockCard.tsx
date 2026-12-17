@@ -10,7 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { validateConditionExpression } from '../engine/evaluator';
-import type { ArrayOperation, Block, BlockType, BranchKind } from '../engine/types';
+import type { ArrayOperation, Block, BlockType, BranchTarget } from '../engine/types';
 
 interface BlockCardProps {
   block: Block;
@@ -20,16 +20,17 @@ interface BlockCardProps {
   index: number;
   siblingCount: number;
   draggedBlockId: number | null;
+  allocateId: () => number;
   onDragStartBlock: (id: number) => void;
   onDragEnd: () => void;
-  onDropIntoContainer: (parentId: number | null, branch: BranchKind) => void;
+  onDropIntoContainer: (parentId: number | null, target: BranchTarget) => void;
   onUpdate: (id: number, updater: (b: Block) => Block) => void;
   onMoveRelative: (id: number, direction: -1 | 1) => void;
   onIndent: (id: number) => void;
   onOutdent: (id: number) => void;
   onDuplicate: (id: number) => void;
   onDelete: (id: number) => void;
-  onAddInside: (parentId: number, branch: BranchKind, type: BlockType) => void;
+  onAddInside: (parentId: number, target: BranchTarget, type: BlockType) => void;
 }
 
 const BLOCK_LABELS: Record<
@@ -51,6 +52,11 @@ const BLOCK_LABELS: Record<
     headerBg: 'bg-amber-50/80',
     typeText: 'text-amber-800',
   },
+  while: {
+    name: '条件繰り返し (while)',
+    headerBg: 'bg-violet-50/70',
+    typeText: 'text-violet-800',
+  },
   if: {
     name: '条件分岐 (if)',
     headerBg: 'bg-indigo-50/70',
@@ -67,9 +73,14 @@ const QUICK_ADD_TYPES: Array<{ type: BlockType; label: string }> = [
   { type: 'assign', label: '代入' },
   { type: 'print', label: '表示' },
   { type: 'for', label: 'for' },
+  { type: 'while', label: 'while' },
   { type: 'if', label: 'if' },
   { type: 'array', label: '配列' },
 ];
+
+function getBranchDragKey(target: BranchTarget): string {
+  return target.kind === 'elseIf' ? `elseIf-${target.branchId}` : target.kind;
+}
 
 export const BlockCard: React.FC<BlockCardProps> = ({
   block,
@@ -79,6 +90,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   index,
   siblingCount,
   draggedBlockId,
+  allocateId,
   onDragStartBlock,
   onDragEnd,
   onDropIntoContainer,
@@ -90,50 +102,94 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   onDelete,
   onAddInside,
 }) => {
-  const [dragOverBranch, setDragOverBranch] = useState<BranchKind | null>(null);
+  const [dragOverBranchKey, setDragOverBranchKey] = useState<string | null>(null);
   const [showElseWhenEmpty, setShowElseWhenEmpty] = useState(false);
 
   const isExecuting = executingBlockId === block.id;
   const meta = BLOCK_LABELS[block.type];
   const conditionValidation =
-    block.type === 'if' ? validateConditionExpression(block.condition) : null;
+    block.type === 'if' || block.type === 'while'
+      ? validateConditionExpression(block.condition)
+      : null;
 
-  const insertOperator = (op: string) => {
+  const insertOperator = (op: string, elseIfBranchId?: number) => {
+    if (block.type === 'while') {
+      const base = block.condition.trim();
+      const next = base ? `${base} ${op} ` : `${op} `;
+      onUpdate(block.id, b => (b.type === 'while' ? { ...b, condition: next } : b));
+      return;
+    }
     if (block.type !== 'if') return;
+    if (elseIfBranchId !== undefined) {
+      onUpdate(block.id, b =>
+        b.type === 'if'
+          ? {
+              ...b,
+              elseIfBranches: (b.elseIfBranches ?? []).map(br => {
+                if (br.id !== elseIfBranchId) return br;
+                const base = br.condition.trim();
+                return { ...br, condition: base ? `${base} ${op} ` : `${op} ` };
+              }),
+            }
+          : b
+      );
+      return;
+    }
     const base = block.condition.trim();
     const next = base ? `${base} ${op} ` : `${op} `;
     onUpdate(block.id, b => (b.type === 'if' ? { ...b, condition: next } : b));
   };
 
-  const fixAssignmentToEquality = () => {
+  const fixAssignmentToEquality = (elseIfBranchId?: number) => {
+    if (block.type === 'while') {
+      const fixed = block.condition.replace(/(?<![!<>=])=(?!=)/g, '==');
+      onUpdate(block.id, b => (b.type === 'while' ? { ...b, condition: fixed } : b));
+      return;
+    }
     if (block.type !== 'if') return;
+    if (elseIfBranchId !== undefined) {
+      onUpdate(block.id, b =>
+        b.type === 'if'
+          ? {
+              ...b,
+              elseIfBranches: (b.elseIfBranches ?? []).map(br =>
+                br.id === elseIfBranchId
+                  ? { ...br, condition: br.condition.replace(/(?<![!<>=])=(?!=)/g, '==') }
+                  : br
+              ),
+            }
+          : b
+      );
+      return;
+    }
     const fixed = block.condition.replace(/(?<![!<>=])=(?!=)/g, '==');
     onUpdate(block.id, b => (b.type === 'if' ? { ...b, condition: fixed } : b));
   };
 
   const renderChildContainer = (
-    branch: BranchKind,
+    target: BranchTarget,
     title: string,
     items: Block[],
     emptyHint: string
   ) => {
-    const isOver = dragOverBranch === branch;
+    const key = getBranchDragKey(target);
+    const isOver = dragOverBranchKey === key;
     return (
       <div
         onDragOver={e => {
           e.preventDefault();
           e.stopPropagation();
-          setDragOverBranch(branch);
+          setDragOverBranchKey(key);
         }}
         onDragLeave={e => {
           e.stopPropagation();
-          setDragOverBranch(prev => (prev === branch ? null : prev));
+          setDragOverBranchKey(prev => (prev === key ? null : prev));
         }}
         onDrop={e => {
           e.preventDefault();
           e.stopPropagation();
-          setDragOverBranch(null);
-          onDropIntoContainer(block.id, branch);
+          setDragOverBranchKey(null);
+          onDropIntoContainer(block.id, target);
         }}
         className={`mt-2 rounded-lg border border-dashed p-3 transition-colors ${
           isOver ? 'border-blue-500 bg-blue-50/70' : 'border-slate-300 bg-slate-50/70'
@@ -147,7 +203,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
               <button
                 key={item.type}
                 type="button"
-                onClick={() => onAddInside(block.id, branch, item.type)}
+                onClick={() => onAddInside(block.id, target, item.type)}
                 className="px-2 py-1 text-[11px] font-medium rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
                 aria-label={`#${block.id} の中に ${item.label} ブロックを追加`}
               >
@@ -171,11 +227,13 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                 canIndent={
                   childIndex > 0 &&
                   (items[childIndex - 1].type === 'for' ||
+                    items[childIndex - 1].type === 'while' ||
                     items[childIndex - 1].type === 'if')
                 }
                 index={childIndex}
                 siblingCount={items.length}
                 draggedBlockId={draggedBlockId}
+                allocateId={allocateId}
                 onDragStartBlock={onDragStartBlock}
                 onDragEnd={onDragEnd}
                 onDropIntoContainer={onDropIntoContainer}
@@ -455,8 +513,79 @@ export const BlockCard: React.FC<BlockCardProps> = ({
               </div>
             </div>
             {renderChildContainer(
-              'children',
+              { kind: 'children' },
               '繰り返す処理（字下げブロック）',
+              block.children,
+              'ドラッグまたは上の「+ 追加」で処理を入れられます'
+            )}
+          </div>
+        )}
+
+        {block.type === 'while' && (
+          <div className="space-y-2.5">
+            <div>
+              <label
+                htmlFor={`while-cond-${block.id}`}
+                className="block text-xs font-medium text-slate-600 mb-1"
+              >
+                繰り返し条件（真の間繰り返す。比較は == を使います）
+              </label>
+              <input
+                id={`while-cond-${block.id}`}
+                type="text"
+                value={block.condition}
+                onChange={e =>
+                  onUpdate(block.id, b =>
+                    b.type === 'while' ? { ...b, condition: e.target.value } : b
+                  )
+                }
+                placeholder="例: n > 0"
+                className={`w-full rounded-lg border px-2.5 py-1.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 ${
+                  conditionValidation && !conditionValidation.valid
+                    ? 'border-red-400 bg-red-50/40 focus:ring-red-500'
+                    : 'border-slate-300 focus:ring-violet-500'
+                }`}
+              />
+
+              <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                <span className="text-[11px] text-slate-500">記号挿入:</span>
+                {['<', '>', '<=', '>=', '==', '!=', 'and', 'or'].map(op => (
+                  <button
+                    key={op}
+                    type="button"
+                    onClick={() => insertOperator(op)}
+                    className="px-2 py-0.5 text-xs font-mono rounded border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    {op}
+                  </button>
+                ))}
+              </div>
+
+              {conditionValidation && !conditionValidation.valid && (
+                <div
+                  role="alert"
+                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                >
+                  <div className="flex items-start gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span>{conditionValidation.errorMessage}</span>
+                  </div>
+                  {conditionValidation.isAssignmentMistake && (
+                    <button
+                      type="button"
+                      onClick={() => fixAssignmentToEquality()}
+                      className="px-2.5 py-1 rounded bg-red-600 text-white font-semibold hover:bg-red-700 cursor-pointer whitespace-nowrap"
+                    >
+                      == に直す
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {renderChildContainer(
+              { kind: 'children' },
+              '条件が真の間繰り返す処理（字下げブロック）',
               block.children,
               'ドラッグまたは上の「+ 追加」で処理を入れられます'
             )}
@@ -516,7 +645,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                   {conditionValidation.isAssignmentMistake && (
                     <button
                       type="button"
-                      onClick={fixAssignmentToEquality}
+                      onClick={() => fixAssignmentToEquality()}
                       className="px-2.5 py-1 rounded bg-red-600 text-white font-semibold hover:bg-red-700 cursor-pointer whitespace-nowrap"
                     >
                       == に直す
@@ -527,28 +656,157 @@ export const BlockCard: React.FC<BlockCardProps> = ({
             </div>
 
             {renderChildContainer(
-              'children',
+              { kind: 'children' },
               '条件が真のとき（ならば）',
               block.children,
               '真のときに実行するブロックを入れます'
             )}
 
-            {block.elseChildren.length > 0 || showElseWhenEmpty ? (
+            {(block.elseIfBranches ?? []).map((branch, branchIdx) => {
+              const brValidation = validateConditionExpression(branch.condition);
+              return (
+                <div
+                  key={branch.id}
+                  className="rounded-lg border border-indigo-200/80 bg-indigo-50/25 p-2.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`elseif-cond-${block.id}-${branch.id}`}
+                      className="text-xs font-semibold text-indigo-800"
+                    >
+                      そうでなくもし（分岐 {branchIdx + 1}）
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdate(block.id, b =>
+                          b.type === 'if'
+                            ? {
+                                ...b,
+                                elseIfBranches: (b.elseIfBranches ?? []).filter(
+                                  br => br.id !== branch.id
+                                ),
+                              }
+                            : b
+                        )
+                      }
+                      className="px-2 py-0.5 text-[11px] font-medium rounded text-slate-600 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                      aria-label={`ブロック #${block.id} の「そうでなくもし ${branchIdx + 1}」を削除`}
+                    >
+                      分岐を削除
+                    </button>
+                  </div>
+
+                  <input
+                    id={`elseif-cond-${block.id}-${branch.id}`}
+                    type="text"
+                    value={branch.condition}
+                    onChange={e =>
+                      onUpdate(block.id, b =>
+                        b.type === 'if'
+                          ? {
+                              ...b,
+                              elseIfBranches: (b.elseIfBranches ?? []).map(br =>
+                                br.id === branch.id
+                                  ? { ...br, condition: e.target.value }
+                                  : br
+                              ),
+                            }
+                          : b
+                      )
+                    }
+                    placeholder="例: score >= 60"
+                    className={`w-full rounded-lg border bg-white px-2.5 py-1.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 ${
+                      !brValidation.valid
+                        ? 'border-red-400 bg-red-50/40 focus:ring-red-500'
+                        : 'border-slate-300 focus:ring-indigo-500'
+                    }`}
+                  />
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-500">記号挿入:</span>
+                    {['==', '!=', '<=', '>=', 'and', 'or'].map(op => (
+                      <button
+                        key={op}
+                        type="button"
+                        onClick={() => insertOperator(op, branch.id)}
+                        className="px-2 py-0.5 text-xs font-mono rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        {op}
+                      </button>
+                    ))}
+                  </div>
+
+                  {!brValidation.valid && (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                    >
+                      <div className="flex items-start gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                        <span>{brValidation.errorMessage}</span>
+                      </div>
+                      {brValidation.isAssignmentMistake && (
+                        <button
+                          type="button"
+                          onClick={() => fixAssignmentToEquality(branch.id)}
+                          className="px-2.5 py-1 rounded bg-red-600 text-white font-semibold hover:bg-red-700 cursor-pointer whitespace-nowrap"
+                        >
+                          == に直す
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {renderChildContainer(
+                    { kind: 'elseIf', branchId: branch.id },
+                    `そうでなくもし「${branch.condition || '...'}」が真のとき`,
+                    branch.children,
+                    'この条件が真のときに実行するブロックを入れます'
+                  )}
+                </div>
+              );
+            })}
+
+            {(block.elseChildren.length > 0 || showElseWhenEmpty) &&
               renderChildContainer(
-                'elseChildren',
-                '条件が偽のとき（そうでなければ）',
+                { kind: 'elseChildren' },
+                '上の条件がすべて偽のとき（そうでなければ）',
                 block.elseChildren,
                 '偽のときに実行するブロックを入れます'
-              )
-            ) : (
+              )}
+
+            <div className="flex flex-wrap items-center gap-4 pt-0.5">
               <button
                 type="button"
-                onClick={() => setShowElseWhenEmpty(true)}
+                onClick={() =>
+                  onUpdate(block.id, b =>
+                    b.type === 'if'
+                      ? {
+                          ...b,
+                          elseIfBranches: [
+                            ...(b.elseIfBranches ?? []),
+                            { id: allocateId(), condition: 'x == 1', children: [] },
+                          ],
+                        }
+                      : b
+                  )
+                }
                 className="text-xs font-medium text-indigo-700 hover:text-indigo-900 cursor-pointer"
               >
-                + 「そうでなければ（else）」分岐を追加
+                + 「そうでなくもし」を追加
               </button>
-            )}
+
+              {block.elseChildren.length === 0 && !showElseWhenEmpty && (
+                <button
+                  type="button"
+                  onClick={() => setShowElseWhenEmpty(true)}
+                  className="text-xs font-medium text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                >
+                  + 「そうでなければ（else）」分岐を追加
+                </button>
+              )}
+            </div>
           </div>
         )}
 

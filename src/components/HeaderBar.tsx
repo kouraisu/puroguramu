@@ -1,7 +1,7 @@
 import React from 'react';
 import { Play, Square } from 'lucide-react';
 
-export type AppView = 'workspace' | 'guide';
+export type AppView = 'workspace' | 'quiz' | 'guide';
 
 interface HeaderBarProps {
   activeView: AppView;
@@ -43,8 +43,20 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
           >
-            <span className="sm:hidden">ブロック学習</span>
+            <span className="sm:hidden">ブロック</span>
             <span className="hidden sm:inline">ブロック学習</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeView('quiz')}
+            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'quiz'
+                ? 'border-blue-600 text-slate-900 font-semibold'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <span className="sm:hidden">穴埋め</span>
+            <span className="hidden sm:inline">穴埋め問題</span>
           </button>
           <button
             type="button"
